@@ -32,3 +32,6 @@ dist-ssr
 # Misc
 coverage
 .nyc_output
+
+# Runtime uploads
+backend/uploads/

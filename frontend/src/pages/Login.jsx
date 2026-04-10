@@ -1,49 +1,55 @@
-import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext';
-import { Zap, Mail, Lock, ArrowRight, AlertCircle, User, UserPlus } from 'lucide-react';
-import './Login.css';
+import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { useAuth } from '../context/AuthContext'
+import {
+  Zap,
+  Mail,
+  Lock,
+  ArrowRight,
+  AlertCircle,
+  User,
+  UserPlus,
+} from 'lucide-react'
+import './Login.css'
 
 const Login = () => {
-  const [isRegister, setIsRegister] = useState(false);
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('admin@smartcity.com');
-  const [password, setPassword] = useState('admin123');
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
-  const { login, register } = useAuth();
-  const navigate = useNavigate();
+  const [isRegister, setIsRegister] = useState(false)
+  const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(false)
+  const { login, register } = useAuth()
+  const navigate = useNavigate()
 
   const handleSubmit = async (e) => {
-    e.preventDefault();
-    setError('');
-    setLoading(true);
+    e.preventDefault()
+    setError('')
+    setLoading(true)
     try {
       if (isRegister) {
-        await register(name, email, password);
+        await register(name, email, password)
       } else {
-        await login(email, password);
+        await login(email, password)
       }
-      navigate('/');
+      navigate('/')
     } catch (err) {
-      setError(err.response?.data?.message || (isRegister ? 'Registration failed.' : 'Login failed.'));
+      setError(
+        err.response?.data?.message ||
+          (isRegister ? 'Registration failed.' : 'Login failed.')
+      )
     } finally {
-      setLoading(false);
+      setLoading(false)
     }
-  };
+  }
 
   const switchMode = () => {
-    setIsRegister(!isRegister);
-    setError('');
-    if (!isRegister) {
-      setEmail('');
-      setPassword('');
-      setName('');
-    } else {
-      setEmail('admin@smartcity.com');
-      setPassword('admin123');
-    }
-  };
+    setIsRegister(!isRegister)
+    setError('')
+    setEmail('')
+    setPassword('')
+    setName('')
+  }
 
   return (
     <div className="login-page">
@@ -65,10 +71,16 @@ const Login = () => {
 
         {/* Toggle tabs */}
         <div className="auth-tabs">
-          <button className={`auth-tab ${!isRegister ? 'active' : ''}`} onClick={() => switchMode()}>
+          <button
+            className={`auth-tab ${!isRegister ? 'active' : ''}`}
+            onClick={() => switchMode()}
+          >
             <ArrowRight size={14} /> Sign In
           </button>
-          <button className={`auth-tab ${isRegister ? 'active' : ''}`} onClick={() => switchMode()}>
+          <button
+            className={`auth-tab ${isRegister ? 'active' : ''}`}
+            onClick={() => switchMode()}
+          >
             <UserPlus size={14} /> Register
           </button>
         </div>
@@ -140,21 +152,30 @@ const Login = () => {
 
         {isRegister && (
           <div className="register-note">
-            <p>Registering as a <strong>Citizen</strong> allows you to file and track complaints.</p>
+            <p>
+              Registering as a <strong>Citizen</strong> allows you to file and
+              track complaints.
+            </p>
           </div>
         )}
 
         {!isRegister && (
           <div className="login-credentials">
             <span className="cred-title">Demo Credentials</span>
-            <div className="cred-item"><strong>Admin:</strong> admin@smartcity.com / admin123</div>
-            <div className="cred-item"><strong>Operator:</strong> traffic@smartcity.com / operator123</div>
-            <div className="cred-item"><strong>Citizen:</strong> rahul@citizen.com / citizen123</div>
+            <div className="cred-item">
+              <strong>Admin:</strong> admin@smartcity.com / admin123
+            </div>
+            <div className="cred-item">
+              <strong>Operator:</strong> traffic@smartcity.com / operator123
+            </div>
+            <div className="cred-item">
+              <strong>Citizen:</strong> rahul@citizen.com / citizen123
+            </div>
           </div>
         )}
       </div>
     </div>
-  );
-};
+  )
+}
 
-export default Login;
+export default Login
