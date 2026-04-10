@@ -99,11 +99,62 @@
   display: flex;
   gap: 0.75rem;
   padding: 1rem;
+  align-items: flex-start;
 }
 
 .assistant-input textarea {
   flex: 1;
   resize: none;
+}
+
+.assistant-input-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  min-width: 200px;
+}
+
+.file-btn {
+  position: relative;
+  justify-content: center;
+}
+
+.file-btn input {
+  display: none;
+}
+
+.selected-file-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card-light);
+  color: var(--text-primary);
+  border-radius: 8px;
+  padding: 0.35rem 0.5rem;
+  font-size: 0.78rem;
+}
+
+.selected-file-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remove-file-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.remove-file-btn:hover {
+  color: var(--text-primary);
 }
 
 .assistant-side {
@@ -161,5 +212,14 @@
 
   .assistant-chat-card {
     min-height: 65vh;
+  }
+
+  .assistant-input {
+    flex-direction: column;
+  }
+
+  .assistant-input-actions {
+    width: 100%;
+    min-width: 0;
   }
 }

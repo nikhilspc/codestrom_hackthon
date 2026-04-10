@@ -1,7 +1,15 @@
 import { useState } from 'react'
 import { chatAPI } from '../services/api'
 import { useAuth } from '../context/AuthContext'
-import { Bot, Send, User, Sparkles, RotateCcw } from 'lucide-react'
+import {
+  Bot,
+  Send,
+  User,
+  Sparkles,
+  RotateCcw,
+  Paperclip,
+  X,
+} from 'lucide-react'
 import './ModulePage.css'
 import './CitizenAssistant.css'
 
@@ -37,7 +45,109 @@ const CitizenAssistant = () => {
     },
   ])
   const [input, setInput] = useState('')
+  const [selectedFile, setSelectedFile] = useState(null)
   const [sending, setSending] = useState(false)
+
+  const shouldUseActionMode = (text, hasFile) => {
+    if (hasFile) return true
+    const value = String(text || '').toLowerCase()
+    return /(create|file|register|status|ticket|update|nearby|incident|complaint)/.test(
+      value
+    )
+  }
+
+  const pushAssistantMeta = (data) => {
+    if (!data) return
+
+    setMessages((prev) => {
+      const next = [...prev]
+
+      if (data.complaintCreated?.id) {
+        next.push({
+          role: 'assistant',
+          content: `Ticket: ${data.complaintCreated.id}\nCategory: ${data.complaintCreated.category}\nPriority: ${data.complaintCreated.priority}\nStatus: ${data.complaintCreated.status}`,
+        })
+      }
+
+      if (data.complaintStatus?.id) {
+        next.push({
+          role: 'assistant',
+          content: `Status Result\nTicket: ${data.complaintStatus.id}\nStatus: ${data.complaintStatus.status}\nPriority: ${data.complaintStatus.priority}`,
+        })
+      }
+
+      if (data.complaintUpdated?.id) {
+        next.push({
+          role: 'assistant',
+          content: `Updated Ticket: ${data.complaintUpdated.id}\nCategory: ${data.complaintUpdated.category}\nPriority: ${data.complaintUpdated.priority}`,
+        })
+      }
+
+      if (Array.isArray(data.nearbyIncidents) && data.nearbyIncidents.length) {
+        const lines = data.nearbyIncidents.map(
+          (item) =>
+            `- ${item.type.toUpperCase()} | ${item.location} | ${item.status}`
+        )
+        next.push({
+          role: 'assistant',
+          content: `Nearby Incidents\n${lines.join('\n')}`,
+        })
+      }
+
+      if (Array.isArray(data.ragSources) && data.ragSources.length) {
+        next.push({
+          role: 'assistant',
+          content: `Grounded sources: ${data.ragSources.join(', ')}`,
+        })
+      }
+
+      if (data.escalation?.alertId) {
+        next.push({
+          role: 'assistant',
+          content: `Human support escalation queued. Ref: ${data.escalation.alertId}`,
+        })
+      }
+
+      return next
+    })
+  }
+
+  const streamAssistantText = async ({ text, history }) => {
+    const reader = await chatAPI.streamAssistant({ message: text, history })
+    const decoder = new TextDecoder('utf-8')
+    let streamText = ''
+
+    setMessages((prev) => [...prev, { role: 'assistant', content: '' }])
+
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      streamText += decoder.decode(value, { stream: true })
+
+      setMessages((prev) => {
+        const next = [...prev]
+        const lastIndex = next.length - 1
+        if (lastIndex >= 0 && next[lastIndex].role === 'assistant') {
+          next[lastIndex] = { ...next[lastIndex], content: streamText }
+        }
+        return next
+      })
+    }
+
+    if (!streamText.trim()) {
+      setMessages((prev) => {
+        const next = [...prev]
+        const lastIndex = next.length - 1
+        if (lastIndex >= 0 && next[lastIndex].role === 'assistant') {
+          next[lastIndex] = {
+            ...next[lastIndex],
+            content: 'Assistant stream ended without response.',
+          }
+        }
+        return next
+      })
+    }
+  }
 
   const sendMessage = async (messageText) => {
     const text = messageText.trim()
@@ -51,32 +161,34 @@ const CitizenAssistant = () => {
 
     try {
       const history = buildHistoryForApi(messages)
-      const response = await chatAPI.askAssistant({ message: text, history })
-      const reply =
-        response.data?.data?.reply || 'Sorry, assistant se response nahi aaya.'
-      const created = response.data?.data?.complaintCreated
+      const useActionMode = shouldUseActionMode(text, Boolean(selectedFile))
 
-      setMessages((prev) => {
-        const next = [...prev, { role: 'assistant', content: reply }]
+      if (useActionMode) {
+        const payload = new FormData()
+        payload.append('message', text)
+        payload.append('history', JSON.stringify(history))
+        if (selectedFile) payload.append('attachment', selectedFile)
 
-        if (created?.id) {
-          next.push({
-            role: 'assistant',
-            content: `Ticket: ${created.id}\nCategory: ${created.category}\nPriority: ${created.priority}\nStatus: ${created.status}`,
-          })
-        }
+        const response = await chatAPI.askAssistant(payload)
+        const data = response.data?.data
+        const reply = data?.reply || 'Sorry, assistant se response nahi aaya.'
 
-        return next
-      })
+        setMessages((prev) => [...prev, { role: 'assistant', content: reply }])
+        pushAssistantMeta(data)
+      } else {
+        await streamAssistantText({ text, history })
+      }
     } catch (error) {
       const errorMessage =
         error?.response?.data?.message ||
+        error?.message ||
         'Assistant service abhi unavailable hai. Thodi der baad try karein.'
       setMessages((prev) => [
         ...prev,
         { role: 'assistant', content: errorMessage },
       ])
     } finally {
+      setSelectedFile(null)
       setSending(false)
     }
   }
@@ -94,6 +206,43 @@ const CitizenAssistant = () => {
       },
     ])
     setInput('')
+    setSelectedFile(null)
+  }
+
+  const handleFileChange = (event) => {
+    const file = event.target.files?.[0]
+    if (!file) {
+      setSelectedFile(null)
+      return
+    }
+
+    const allowed =
+      file.type.startsWith('image/') || file.type.startsWith('video/')
+    if (!allowed) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          content: 'Only image/video uploads are supported.',
+        },
+      ])
+      event.target.value = ''
+      return
+    }
+
+    if (file.size > 8 * 1024 * 1024) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          content: 'File too large. Max upload size is 8 MB.',
+        },
+      ])
+      event.target.value = ''
+      return
+    }
+
+    setSelectedFile(file)
   }
 
   return (
@@ -153,6 +302,29 @@ const CitizenAssistant = () => {
               rows={2}
               maxLength={1500}
             />
+            <div className="assistant-input-actions">
+              <label className="btn btn-outline file-btn">
+                <Paperclip size={14} /> Attach
+                <input
+                  type="file"
+                  accept="image/*,video/*"
+                  onChange={handleFileChange}
+                  disabled={sending}
+                />
+              </label>
+              {selectedFile && (
+                <div className="selected-file-chip">
+                  <span>{selectedFile.name}</span>
+                  <button
+                    type="button"
+                    className="remove-file-btn"
+                    onClick={() => setSelectedFile(null)}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              )}
+            </div>
             <button
               type="submit"
               className="btn btn-primary"
@@ -179,7 +351,8 @@ const CitizenAssistant = () => {
           </div>
           <div className="assistant-tip">
             <strong>Tip:</strong> Location, category aur issue details dene se
-            better answer milta hai.
+            better answer milta hai. Action requests (create/status/update) auto
+            backend flow trigger karte hain.
           </div>
         </aside>
       </div>

@@ -3,39 +3,49 @@ const { GoogleGenerativeAI } = require('@google/generative-ai')
 const SYSTEM_PROMPT = `You are SmartCity Chat Support Assistant for citizens.
 
 Core responsibilities:
-- Help citizens file and track civic complaints.
+- Help citizens file, track, and update civic complaints.
 - Explain complaint categories: traffic, water, waste, lighting, emergency.
 - Guide with clear, practical, step-by-step actions.
 - Keep replies short, empathetic, and easy to understand.
 
 Rules:
-- You may request a backend action only when user clearly asks to file/register/create complaint.
 - For urgent danger (fire, severe injury, active threat), advise immediate local emergency services first.
 - If information is missing, ask one focused follow-up question.
 - Avoid legal or medical diagnosis.
-- Keep response under 140 words unless user asks for detail.`
+- Keep response under 140 words unless user asks for detail.
+- Use provided knowledge sources when available; do not invent policy details.`
 
 const ACTION_INSTRUCTION = `Return STRICT JSON only (no markdown, no code block) in this exact shape:
 {
   "reply": "string",
+  "confidence": 0.0,
   "action": null | {
-    "type": "create_complaint",
+    "type": "create_complaint|check_complaint_status|update_complaint|fetch_nearby_incidents|escalate_to_human",
     "payload": {
+      "ticketId": "string",
       "title": "string",
       "description": "string",
       "category": "traffic|water|waste|lighting|emergency",
       "location": "string",
       "zone": "north|south|east|west|central",
-      "priority": "low|medium|high"
+      "priority": "low|medium|high",
+      "type": "fire|accident|crime|flood|gas-leak|power-outage|other",
+      "reason": "string"
     }
   }
 }
 
 Action policy:
-- Use action.type=create_complaint ONLY when user explicitly asks to file/create/register complaint now.
+- create_complaint only when user explicitly asks to file/create/register complaint now.
+- check_complaint_status only when user asks for status and provides or requests ticket-based lookup.
+- update_complaint only when user clearly asks to change existing complaint details.
+- fetch_nearby_incidents for nearby/risk/zone incident queries.
+- escalate_to_human when confidence is low or intent is ambiguous.
 - If required details are missing, keep action=null and ask for missing details in reply.
-- Never invent exact addresses; if unsure ask user first.
+- Never invent exact addresses or ticket IDs.
 `
+
+const STREAM_SYSTEM_PROMPT = `You are SmartCity live assistant. Give concise helpful text replies only, no JSON.`
 
 const parseAssistantJson = (rawText) => {
   if (!rawText) return null
@@ -50,43 +60,47 @@ const parseAssistantJson = (rawText) => {
   }
 }
 
+const sanitizeString = (value) =>
+  typeof value === 'string' ? value.trim() : ''
+
+const sanitizeLower = (value) => sanitizeString(value).toLowerCase()
+
 const normalizeAssistantResponse = (parsed, fallbackText) => {
   const safeReply =
     typeof parsed?.reply === 'string' && parsed.reply.trim()
       ? parsed.reply.trim()
       : fallbackText
 
-  if (!parsed?.action || parsed.action.type !== 'create_complaint') {
-    return { reply: safeReply, action: null }
+  const confidenceValue = Number(parsed?.confidence)
+  const confidence = Number.isFinite(confidenceValue)
+    ? Math.min(1, Math.max(0, confidenceValue))
+    : 0.65
+
+  if (!parsed?.action || typeof parsed.action.type !== 'string') {
+    return { reply: safeReply, action: null, confidence }
   }
 
   const payload = parsed.action.payload || {}
+
+  const basePayload = {
+    ticketId: sanitizeString(payload.ticketId),
+    title: sanitizeString(payload.title),
+    description: sanitizeString(payload.description),
+    category: sanitizeLower(payload.category),
+    location: sanitizeString(payload.location),
+    zone: sanitizeLower(payload.zone),
+    priority: sanitizeLower(payload.priority),
+    type: sanitizeLower(payload.type),
+    reason: sanitizeString(payload.reason),
+  }
+
   return {
     reply: safeReply,
     action: {
-      type: 'create_complaint',
-      payload: {
-        title: typeof payload.title === 'string' ? payload.title.trim() : '',
-        description:
-          typeof payload.description === 'string'
-            ? payload.description.trim()
-            : '',
-        category:
-          typeof payload.category === 'string'
-            ? payload.category.trim().toLowerCase()
-            : '',
-        location:
-          typeof payload.location === 'string' ? payload.location.trim() : '',
-        zone:
-          typeof payload.zone === 'string'
-            ? payload.zone.trim().toLowerCase()
-            : '',
-        priority:
-          typeof payload.priority === 'string'
-            ? payload.priority.trim().toLowerCase()
-            : '',
-      },
+      type: sanitizeLower(parsed.action.type),
+      payload: basePayload,
     },
+    confidence,
   }
 }
 
@@ -122,7 +136,12 @@ const isQuotaOrRateLimitError = (error) => {
     message.includes('429') ||
     message.includes('quota') ||
     message.includes('rate limit') ||
-    message.includes('too many requests')
+    message.includes('too many requests') ||
+    message.includes('api_key_invalid') ||
+    message.includes('api key invalid') ||
+    message.includes('api key expired') ||
+    message.includes('permission denied') ||
+    message.includes('unauthenticated')
   )
 }
 
@@ -139,6 +158,44 @@ const getCandidateModels = () => {
       ].filter(Boolean)
     ),
   ]
+}
+
+const buildContextPrompt = ({ user, ragContext, personalization }) => {
+  const userContext = `Citizen context:\n- Name: ${user?.name || 'Citizen'}\n- Role: ${user?.role || 'user'}\n- Department: ${user?.department || 'general'}`
+  const profileContext = personalization
+    ? `\n\nPersonalization:\n- Preferred zone: ${personalization.preferredZone || 'unknown'}\n- Frequent category: ${personalization.frequentCategory || 'unknown'}\n- Total complaints: ${personalization.totalComplaints || 0}\n- Open complaints: ${personalization.openComplaints || 0}`
+    : ''
+  const ragSection = ragContext?.context
+    ? `\n\nKnowledge snippets:\n${ragContext.context}`
+    : ''
+
+  return `${userContext}${profileContext}${ragSection}`
+}
+
+const buildMessageParts = ({ message, attachment }) => {
+  const promptText = String(message || '')
+    .trim()
+    .slice(0, 1800)
+  const parts = [{ text: promptText }]
+
+  if (
+    attachment &&
+    attachment.dataBase64 &&
+    attachment.mimeType &&
+    attachment.dataBase64.length > 32
+  ) {
+    parts.push({
+      inlineData: {
+        mimeType: attachment.mimeType,
+        data: attachment.dataBase64,
+      },
+    })
+    parts.push({
+      text: `The user attached media (${attachment.name || 'file'}). Extract visible civic issue details if possible and include them in suggested action payload when confidence is high.`,
+    })
+  }
+
+  return parts
 }
 
 const buildOfflineReply = (message = '') => {
@@ -203,12 +260,32 @@ const buildOfflineReply = (message = '') => {
   return 'Main abhi limited support mode me hoon. Complaint file karne ke liye 4 cheezein bhejein: issue, location, category (traffic/water/waste/lighting/emergency), priority (low/medium/high).'
 }
 
-const generateAssistantReply = async ({ message, history = [], user }) => {
+const isLowConfidence = (result) => {
+  if (!result) return true
+  if (typeof result.confidence !== 'number') return false
+  return result.confidence < 0.55
+}
+
+const createGeminiClient = () => {
   if (!process.env.GEMINI_API_KEY) throw new Error('GEMINI_API_KEY missing')
+  return new GoogleGenerativeAI(process.env.GEMINI_API_KEY)
+}
 
-  const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY)
+const generateAssistantReply = async ({
+  message,
+  history = [],
+  user,
+  ragContext,
+  personalization,
+  attachment,
+}) => {
+  const genAI = createGeminiClient()
 
-  const userContext = `Citizen context:\n- Name: ${user?.name || 'Citizen'}\n- Role: ${user?.role || 'user'}\n- Department: ${user?.department || 'general'}`
+  const contextPrompt = buildContextPrompt({
+    user,
+    ragContext,
+    personalization,
+  })
 
   const chatHistory = buildGeminiHistory(history)
 
@@ -219,7 +296,7 @@ const generateAssistantReply = async ({ message, history = [], user }) => {
     try {
       const model = genAI.getGenerativeModel({
         model: modelName,
-        systemInstruction: `${SYSTEM_PROMPT}\n\n${ACTION_INSTRUCTION}\n${userContext}`,
+        systemInstruction: `${SYSTEM_PROMPT}\n\n${ACTION_INSTRUCTION}\n\n${contextPrompt}`,
       })
 
       const chat = model.startChat({
@@ -227,7 +304,9 @@ const generateAssistantReply = async ({ message, history = [], user }) => {
         generationConfig: { temperature: 0.4, maxOutputTokens: 350 },
       })
 
-      const result = await chat.sendMessage(message.trim().slice(0, 1500))
+      const result = await chat.sendMessage(
+        buildMessageParts({ message, attachment })
+      )
       rawText = result.response.text()
       if (rawText) break
     } catch (error) {
@@ -243,12 +322,14 @@ const generateAssistantReply = async ({ message, history = [], user }) => {
       return {
         reply: buildOfflineReply(message),
         action: null,
+        confidence: 0.45,
       }
     }
     if (lastError && isModelNotFoundError(lastError)) {
       return {
         reply: buildOfflineReply(message),
         action: null,
+        confidence: 0.45,
       }
     }
     if (lastError) throw lastError
@@ -256,9 +337,79 @@ const generateAssistantReply = async ({ message, history = [], user }) => {
   }
 
   const parsed = parseAssistantJson(rawText)
-  if (!parsed) return { reply: rawText, action: null }
+  if (!parsed) return { reply: rawText, action: null, confidence: 0.55 }
 
-  return normalizeAssistantResponse(parsed, rawText)
+  const normalized = normalizeAssistantResponse(parsed, rawText)
+  if (isLowConfidence(normalized) && !normalized.action) {
+    normalized.action = {
+      type: 'escalate_to_human',
+      payload: { reason: 'Model confidence below threshold.' },
+    }
+  }
+
+  return normalized
 }
 
-module.exports = { generateAssistantReply }
+const streamAssistantReply = async function* ({
+  message,
+  history = [],
+  user,
+  ragContext,
+  personalization,
+}) {
+  const genAI = createGeminiClient()
+  const chatHistory = buildGeminiHistory(history)
+  const contextPrompt = buildContextPrompt({
+    user,
+    ragContext,
+    personalization,
+  })
+  const prompt = `${String(message || '')
+    .trim()
+    .slice(0, 1500)}\n\nRespond in plain text only.`
+
+  let lastError = null
+  for (const modelName of getCandidateModels()) {
+    try {
+      const model = genAI.getGenerativeModel({
+        model: modelName,
+        systemInstruction: `${STREAM_SYSTEM_PROMPT}\n\n${contextPrompt}`,
+      })
+
+      const chat = model.startChat({
+        history: chatHistory,
+        generationConfig: { temperature: 0.5, maxOutputTokens: 500 },
+      })
+
+      const result = await chat.sendMessageStream(prompt)
+      for await (const chunk of result.stream) {
+        const text = chunk.text()
+        if (text) {
+          yield text
+        }
+      }
+      return
+    } catch (error) {
+      lastError = error
+      if (!isModelNotFoundError(error)) {
+        break
+      }
+    }
+  }
+
+  if (
+    lastError &&
+    (isQuotaOrRateLimitError(lastError) || isModelNotFoundError(lastError))
+  ) {
+    yield buildOfflineReply(message)
+    return
+  }
+
+  if (lastError) {
+    throw lastError
+  }
+
+  yield buildOfflineReply(message)
+}
+
+module.exports = { generateAssistantReply, streamAssistantReply }
